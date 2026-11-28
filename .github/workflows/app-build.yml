@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # 上传 Release 资产需要；原来是 read
   packages: read
   # app-tests 作为可复用工作流被调用，Checks 列表的写权限要由调用方提供
   checks: write
@@ -60,17 +60,101 @@ jobs:
           name: build-rom-staging
           path: app/build
       - uses: ./.github/actions/build-host-renderer
-      - name: 构建 Debug APK
+
+      - name: 构建 Debug APK（瘦身：仅 arm64）
         run: |
           set -euo pipefail
           ./gradlew --no-daemon --console=plain \
             :app:assembleDebug -x :app:stageRomAssets \
-            -PverseboxRomStrict=true -PnativeDisplayPrepared=build/ci-renderer/artifacts/native-display
+            -PverseboxRomStrict=true -PciSlim=true \
+            -PnativeDisplayPrepared=build/ci-renderer/artifacts/native-display
           python3 tools/verify-app-apk.py app/build/outputs/apk/debug/*.apk
-      - name: 上传 Debug APK
+
+      - name: 分析 APK 体积
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/debug/*.apk)
+          test "${#apks[@]}" -eq 1
+          apk="${apks[0]}"
+          echo "=== APK 总大小 ==="
+          ls -lh "$apk"
+          echo "=== 最大的 40 个条目 ==="
+          unzip -l "$apk" | awk '$4!=""' | sort -k1 -nr | head -40
+          echo "=== 目录汇总（按前两级路径，MB）==="
+          unzip -l "$apk" | awk 'NR>3 && $4!="" && NF>=4 {
+              n=split($4,a,"/");
+              if (n>=2) print a[1]"/"a[2]; else print a[1]
+          }' > /tmp/apk-keys
+          unzip -l "$apk" | awk 'NR>3 && $4!="" && NF>=4 {print $1}' > /tmp/apk-sizes
+          paste /tmp/apk-keys /tmp/apk-sizes \
+            | awk '{s[$1]+=$2} END {for (k in s) printf "%8.1f MB\t%s\n", s[k]/1024/1024, k}' \
+            | sort -nr
+          # 同步写进 run Summary，方便直接在页面上看
+          {
+            echo "### APK 体积分析"
+            echo ""
+            echo ''
+            ls -lh "$apk" | sed 's/^/  /'
+            unzip -l "$apk" | awk '$4!=""' | sort -k1 -nr | head -25
+            echo ''
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ---- 发布：APK 走 Release 资产（原始文件，下载不是 zip）----
+      - name: 准备待发布文件名（带短 SHA）
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/debug/*.apk)
+          test "${#apks[@]}" -eq 1
+          sha256sum "${apks[0]}" | tee apk.sha256
+          cp "${apks[0]}" "app-debug-${GITHUB_SHA::7}.apk"
+
+      - name: 上传 APK 到 Release
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="ci-build"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "CI Build" \
+              --notes "自动构建产物，每次构建滚动更新。" --prerelease
+          fi
+          # 清空旧资产再传，避免 Release 无限膨胀
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets -q '.assets[].name' \
+            | xargs -r -I{} gh release delete-asset "$TAG" "{}" -y --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" \
+            "app-debug-${GITHUB_SHA::7}.apk" "apk.sha256" \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: 输出下载链接到 Summary
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          {
+            echo "### APK 下载（原始 .apk，非 zip）"
+            echo ""
+            echo "- https://github.com/${GITHUB_REPOSITORY}/releases/download/ci-build/app-debug-${GITHUB_SHA::7}.apk"
+            echo "- Releases 页面：https://github.com/${GITHUB_REPOSITORY}/releases/tag/ci-build"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ---- fork PR 没有 token 写权限，退回 artifact 兜底 ----
+      - name: 兜底上传（仅 fork PR）
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         uses: actions/upload-artifact@v4
         with:
           name: build-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      # ---- 供 audit 任务内部使用（download-artifact 自动解压，不受 zip 问题影响）----
+      - name: 传递给审计任务
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-debug-apk-internal
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
@@ -83,7 +167,7 @@ jobs:
       - name: 取回 Debug APK
         uses: actions/download-artifact@v4
         with:
-          name: build-debug-apk
+          name: build-debug-apk-internal
           path: apk
       - name: 审计 APK 内容
         run: |
@@ -92,4 +176,9 @@ jobs:
           apks=(apk/*.apk)
           test "${#apks[@]}" -eq 1
           sha256sum "${apks[0]}"
+          size=$(stat -c%s "${apks[0]}")
+          echo "APK 大小: $((size/1024/1024)) MB"
+          # 体积红线：先定 800MB 挡住离谱情况，看过分析结果后再收紧
+          test "$size" -lt $((800*1024*1024)) \
+            || { echo "::error::APK 超过 800MB 红线，请检查体积分析输出"; exit 1; }
           python3 tools/verify-app-apk.py "${apks[0]}"
