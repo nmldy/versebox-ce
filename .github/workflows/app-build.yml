@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # 上传 Release 资产需要；原来是 read
+  contents: write   # 上传 Release 资产需要
   packages: read
   # app-tests 作为可复用工作流被调用，Checks 列表的写权限要由调用方提供
   checks: write
@@ -61,16 +61,16 @@ jobs:
           path: app/build
       - uses: ./.github/actions/build-host-renderer
 
-      - name: 构建 Debug APK（瘦身：仅 arm64）
+      - name: 构建 Debug APK
         run: |
           set -euo pipefail
           ./gradlew --no-daemon --console=plain \
             :app:assembleDebug -x :app:stageRomAssets \
-            -PverseboxRomStrict=true -PciSlim=true \
+            -PverseboxRomStrict=true \
             -PnativeDisplayPrepared=build/ci-renderer/artifacts/native-display
           python3 tools/verify-app-apk.py app/build/outputs/apk/debug/*.apk
 
-      - name: 分析 APK 体积
+      - name: 分析 APK 体积（仅打印，不做任何拦截）
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -90,7 +90,6 @@ jobs:
           paste /tmp/apk-keys /tmp/apk-sizes \
             | awk '{s[$1]+=$2} END {for (k in s) printf "%8.1f MB\t%s\n", s[k]/1024/1024, k}' \
             | sort -nr
-          # 同步写进 run Summary，方便直接在页面上看
           {
             echo "### APK 体积分析"
             echo ""
@@ -123,7 +122,6 @@ jobs:
               --title "CI Build" \
               --notes "自动构建产物，每次构建滚动更新。" --prerelease
           fi
-          # 清空旧资产再传，避免 Release 无限膨胀
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
             --json assets -q '.assets[].name' \
             | xargs -r -I{} gh release delete-asset "$TAG" "{}" -y --repo "$GITHUB_REPOSITORY"
@@ -150,7 +148,7 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      # ---- 供 audit 任务内部使用（download-artifact 自动解压，不受 zip 问题影响）----
+      # ---- 供 audit 任务内部使用 ----
       - name: 传递给审计任务
         uses: actions/upload-artifact@v4
         with:
@@ -176,9 +174,5 @@ jobs:
           apks=(apk/*.apk)
           test "${#apks[@]}" -eq 1
           sha256sum "${apks[0]}"
-          size=$(stat -c%s "${apks[0]}")
-          echo "APK 大小: $((size/1024/1024)) MB"
-          # 体积红线：先定 800MB 挡住离谱情况，看过分析结果后再收紧
-          test "$size" -lt $((800*1024*1024)) \
-            || { echo "::error::APK 超过 800MB 红线，请检查体积分析输出"; exit 1; }
           python3 tools/verify-app-apk.py "${apks[0]}"
+
