@@ -10,19 +10,41 @@ import android.content.Context
  * Robolectric gives every test method a fresh Application and temp directory; a cache
  * that outlives it keeps reading a deleted directory, which fails only when several
  * tests share one JVM.
+ *
+ * Threading note — the cached instance is published through a single volatile
+ * reference to an immutable holder. This is deliberate: storing (owner, value)
+ * as two separate volatile fields admits a legal JMM interleaving where a
+ * reader observes a fresh `owner` but a stale `value` (only the store-to-store
+ * order is guaranteed, not the read-to-store order across threads). In that
+ * case a naive fast path could return the *previous* Application's instance
+ * to the new Application — precisely the stale-cache failure mode this class
+ * is meant to prevent. Packing both into one immutable holder removes that
+ * window entirely.
  */
 class ApplicationSingleton<T : Any>(private val create: (Context) -> T) {
-    @Volatile private var value: T? = null
-    @Volatile private var owner: Context? = null
+    /**
+     * Immutable pair: [owner] and [value] are published together as a single
+     * reference, so a reader can never observe a mismatched pair.
+     */
+    private class Cached<T>(val owner: Context, val value: T)
+
+    @Volatile private var cached: Cached<T>? = null
 
     fun of(context: Context): T {
         val app = context.applicationContext
-        val cached = value
-        if (cached != null && owner === app) return cached
+
+        // Fast path: one volatile read of a fully-consistent pair.
+        val snapshot = cached
+        if (snapshot != null && snapshot.owner === app) return snapshot.value
+
+        // Slow path: at most one creator per Application instance. Re-checks
+        // under the lock so that a racing writer's freshly published pair is
+        // reused instead of being duplicated. If `create(app)` throws, the
+        // cached pair is left untouched and the next call retries cleanly.
         return synchronized(this) {
-            val current = value
-            if (current != null && owner === app) current
-            else create(app).also { value = it; owner = app }
+            val current = cached
+            if (current != null && current.owner === app) current.value
+            else create(app).also { cached = Cached(app, it) }
         }
     }
 }
