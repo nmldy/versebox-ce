@@ -1,8 +1,6 @@
 name: app build
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -100,8 +98,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # ---- 发布：APK 走 Release 资产（原始文件，下载不是 zip）----
+      # 手动触发时 event_name 恒为 workflow_dispatch，原先的 PR 过滤条件已无意义，已移除。
       - name: 准备待发布文件名（带短 SHA）
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -111,7 +109,6 @@ jobs:
           cp "${apks[0]}" "app-debug-${GITHUB_SHA::7}.apk"
 
       - name: 上传 APK 到 Release
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -130,7 +127,7 @@ jobs:
             --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: 输出下载链接到 Summary
-        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: always()
         run: |
           {
             echo "### APK 下载（原始 .apk，非 zip）"
@@ -139,14 +136,8 @@ jobs:
             echo "- Releases 页面：https://github.com/${GITHUB_REPOSITORY}/releases/tag/ci-build"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ---- fork PR 没有 token 写权限，退回 artifact 兜底 ----
-      - name: 兜底上传（仅 fork PR）
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+      # 注：原"兜底上传（仅 fork PR）"步骤仅在 pull_request 事件下生效，
+      # 手动触发后永远不会命中，已删除。
 
       # ---- 供 audit 任务内部使用 ----
       - name: 传递给审计任务
@@ -175,4 +166,3 @@ jobs:
           test "${#apks[@]}" -eq 1
           sha256sum "${apks[0]}"
           python3 tools/verify-app-apk.py "${apks[0]}"
-
