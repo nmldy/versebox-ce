@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Import also includes installed packages without a launcher activity. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -45,12 +46,16 @@
         android:theme="@style/AppTheme"
         android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true">
+        <!-- allowBackup=false 已是主开关；fullBackupContent / dataExtractionRules 作为
+             对 OEM 覆盖默认值的双保险保留（分别覆盖 pre-12 与 12+ 两套备份路径）。 -->
+
         <!-- 主窗口：singleTask，从启动页/通知回来的都是同一个窗口（不重开、不顶掉虚拟机窗口）。 -->
         <activity
             android:name="io.a10vm.ui.MainActivity"
             android:exported="false"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize" />
+
         <!-- 桌面入口做成 alias：设置里的「隐藏桌面图标」只关它，不影响应用本身能否被拉起。 -->
         <activity-alias
             android:name="io.a10vm.ui.Launcher"
@@ -62,9 +67,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
         <activity
             android:name="io.a10vm.ui.FullscreenActivity"
             android:exported="false" />
+
         <!-- 记录导出/分享：只授予单个 zip 的读权限，不暴露私有目录。 -->
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -75,6 +82,7 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
         <service
             android:name="io.a10vm.runtime.VmService"
             android:exported="false"
@@ -83,13 +91,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started native Android guest graphics and touch session" />
         </service>
-            
-        
-        
-        
-            <receiver android:name="io.a10vm.runtime.limits.PhantomProbeReceiver"
-                  android:process=":probe" android:exported="false" />
-            <service android:name="io.a10vm.runtime.limits.PhantomProbeService"
-                 android:process=":phantom" android:exported="false" />
+
+        <receiver
+            android:name="io.a10vm.runtime.limits.PhantomProbeReceiver"
+            android:process=":probe"
+            android:exported="false" />
+
+        <service
+            android:name="io.a10vm.runtime.limits.PhantomProbeService"
+            android:process=":phantom"
+            android:exported="false" />
     </application>
 </manifest>
